@@ -305,6 +305,8 @@ uv sync --all-extras
 .venv/bin/python -B -m unittest discover -s tests -v
 ```
 
+To publish a release, see [RELEASING.md](RELEASING.md). The publish workflow uses PyPI Trusted Publishing and holds no credentials.
+
 The suite runs offline. Chat models are scripted fakes, database connections are replaced by fakes, and HTTP is mocked. The one skipped test is a live read-only database check, which runs only with `RUN_LIVE_DB_TESTS=1`.
 
 ## Limitations
