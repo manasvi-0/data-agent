@@ -1,5 +1,5 @@
 [project]
-name = "data-agent"
+name = "datavyn"
 version = "0.1.0"
 description = "Self-hosted multi-agent SQL and ETL framework built on LangGraph"
 readme = "README.md"
@@ -63,11 +63,11 @@ dev = [
 ]
 
 [project.urls]
-Repository = "https://github.com/manasvi-0/data-agent"
-Issues = "https://github.com/manasvi-0/data-agent/issues"
+Repository = "https://github.com/manasvi-0/datavyn"
+Issues = "https://github.com/manasvi-0/datavyn/issues"
 
 [project.scripts]
-data-agent = "data_agent.cli:main"
+datavyn = "datavyn.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13.1,<0.14.0"]
@@ -75,6 +75,6 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 # Source distribution: include tests, examples and docs; never data files, secrets or dumps.
-source-include = ["tests/**", "examples/**", "CHANGELOG.md", "LICENSE"]
-source-exclude = ["data/**", "scratch/**", "test_schema_details.txt", "feed_db.py", ".env", ".env.*"]
+source-include = ["tests/**", "examples/**", "sql/**", "CHANGELOG.md", "LICENSE"]
+source-exclude = ["data/**", "scratch/**", "test_schema_details.txt", "scripts/feed_db.py", ".env", ".env.*"]
 

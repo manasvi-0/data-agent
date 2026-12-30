@@ -18,22 +18,23 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 os.environ.setdefault("OPENAI_API_KEY", "test-key-not-real")
 os.environ["APP_API_KEY"] = "test-api-key"
 
+import psycopg2  # noqa: E402
 import pandas as pd  # noqa: E402
 from langchain_core.messages import AIMessage  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
-from data_agent.models.results import SQLResult, build_run_result  # noqa: E402
-from data_agent.models.schema import TransformSpec  # noqa: E402
-from data_agent.config import get_db_config  # noqa: E402
-from data_agent.utils.etl_tools import ETLTools  # noqa: E402
-from data_agent.utils.security import (  # noqa: E402
+from datavyn.models.results import SQLResult, build_run_result  # noqa: E402
+from datavyn.models.schema import TransformSpec  # noqa: E402
+from datavyn.config import get_db_config  # noqa: E402
+from datavyn.utils.etl_tools import ETLTools  # noqa: E402
+from datavyn.utils.security import (  # noqa: E402
     UnsafePathError,
     UnsafeURLError,
     resolve_data_path,
     validate_public_http_url,
 )
-from data_agent.utils.sql_guard import UnsafeSQLError, validate_readonly_select  # noqa: E402
-from data_agent.utils.transform_ops import apply_transform_spec  # noqa: E402
+from datavyn.utils.sql_guard import UnsafeSQLError, validate_readonly_select  # noqa: E402
+from datavyn.utils.transform_ops import apply_transform_spec  # noqa: E402
 
 
 class SQLGuardTests(unittest.TestCase):
@@ -204,14 +205,14 @@ class ETLToolSecurityTests(unittest.TestCase):
         self.assertIn("Extraction refused", result.error)
 
     def test_extract_refuses_unsupported_format_before_network(self):
-        with mock.patch("data_agent.utils.etl_tools.requests.get") as get:
+        with mock.patch("datavyn.utils.safe_http._send_request") as get:
             result = ETLTools().extract_load("https://8.8.8.8/", "data/extract", "exe")
         get.assert_not_called()
         self.assertFalse(result.success)
         self.assertIn("Unsupported format", result.error)
 
     def test_extract_refuses_output_outside_data(self):
-        with mock.patch("data_agent.utils.etl_tools.requests.get") as get:
+        with mock.patch("datavyn.utils.safe_http._send_request") as get:
             result = ETLTools().extract_load("https://8.8.8.8/", "/tmp", "csv")
         get.assert_not_called()
         self.assertFalse(result.success)
@@ -219,6 +220,26 @@ class ETLToolSecurityTests(unittest.TestCase):
 
     def test_response_size_cap_enforced(self):
         class FakeResponse:
+            # Raw-response interface used by utils/safe_http.py
+            headers = {}
+
+            @property
+            def status(self):
+                return self.status_code
+
+            def stream(self, chunk_size=65536, decode_content=True):
+                return self.iter_content(chunk_size)
+
+            def drain_conn(self):
+                pass
+
+            def release_conn(self):
+                pass
+
+            def close(self):
+                pass
+
+
             def iter_content(self, chunk_size):
                 yield b"x" * (6 * 1024 * 1024)
                 yield b"x" * (6 * 1024 * 1024)
@@ -246,7 +267,7 @@ class ChatEndpointTests(unittest.TestCase):
 
     def setUp(self):
         from fastapi.testclient import TestClient
-        import data_agent.api.main_api as main_api
+        import datavyn.api.main_api as main_api
 
         self.main_api = main_api
         self.client = TestClient(main_api.app)
@@ -332,13 +353,13 @@ class ChatEndpointTests(unittest.TestCase):
 class LiveReadOnlySessionTests(unittest.TestCase):
 
     def test_session_rejects_writes_at_database_level(self):
-        from data_agent.utils.database import DatabaseUtil
+        from datavyn.utils.database import DatabaseUtil
         db = DatabaseUtil(get_db_config())
         self.assertIsNotNone(db.connection, "database connection failed")
         cursor = db.connection.cursor()
         cursor.execute("SHOW transaction_read_only;")
         self.assertEqual(cursor.fetchone()[0], "on")
-        with self.assertRaises(Exception):
+        with self.assertRaises(psycopg2.Error):
             cursor.execute("CREATE TEMP TABLE security_probe (x int);")
         db.connection.rollback()
         cursor.close()

@@ -1,7 +1,7 @@
 from typing import Annotated, Literal
 from operator import add
 from pydantic import BaseModel,Field
-from data_agent.models.results import RunResult, SQLResult
+from datavyn.models.results import RunResult, SQLResult
 class AgentSchema(BaseModel):
     messages : Annotated[list,add] = Field(..., description="List of messages to be processed by the agents")
     user_question:str =Field(...,description="The original question asked by user")
@@ -22,6 +22,7 @@ class JudgeSchema(BaseModel):
 class ETLAgentSchema(BaseModel):
     messages : Annotated[list,add] = Field(..., description="List of messages to be processed by the ETL agent")
     tool_call_limit_reached: bool = Field(False, description="Set when the ETL run stopped at its tool-call limit")
+    tool_limit_reason: str = Field("", description="Which ETL limit stopped the run")
  
 class RouterSchema(BaseModel):
     answer: Literal["sql","etl"] = Field(..., description="Indicates whether the user's question is related to SQL or ETL operations")
@@ -32,6 +33,7 @@ class DataAgentSchema(BaseModel):
     route_response : str = Field(..., description="The response from the router indicating whether to route to SQL or ETL operations")
     sql_result: SQLResult | None = Field(None, description="Structured outcome of the SQL route, if it ran")
     tool_call_limit_reached: bool = Field(False, description="Set when the ETL route stopped at its tool-call limit")
+    tool_limit_reason: str = Field("", description="Which ETL limit stopped the route")
     result: RunResult | None = Field(None, description="Final outcome of the request, set by the graph's finalize step")
 
 

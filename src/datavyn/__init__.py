@@ -1,24 +1,25 @@
 """
-DATA_AGENT: a self-hosted framework for natural-language SQL and ETL.
+datavyn: a self-hosted framework for natural-language SQL and ETL.
 
-    from data_agent import DataAgent
+    from datavyn import DataAgent
 
 Importing this package reads no configuration, opens no connection and creates no
 LLM client. Those happen on first use.
 """
-from data_agent.cli import main
-from data_agent.client import DataAgent, ETLAgent, SQLAgent
-from data_agent.config import (
+from datavyn.cli import main
+from datavyn.client import DataAgent, ETLAgent, SQLAgent
+from datavyn.config import (
     DatabaseSettings,
     ETLSettings,
     LLMConfigurationError,
     LLMSettings,
+    PrivacySettings,
     Settings,
     load_env_file,
     settings_from_env,
 )
-from data_agent.models.results import RunResult, SQLResult
-from data_agent.utils.tool_result import ToolResult
+from datavyn.models.results import RunResult, SQLResult
+from datavyn.utils.tool_result import ToolResult
 
 __all__ = [
     "DataAgent",
@@ -28,6 +29,7 @@ __all__ = [
     "LLMSettings",
     "DatabaseSettings",
     "ETLSettings",
+    "PrivacySettings",
     "LLMConfigurationError",
     "RunResult",
     "SQLResult",

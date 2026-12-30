@@ -17,7 +17,7 @@ os.environ["APP_API_KEY"] = "test-api-key"
 
 from starlette.requests import Request  # noqa: E402
 
-from data_agent.utils import observability  # noqa: E402
+from datavyn.utils import observability  # noqa: E402
 
 
 def make_request(peer="203.0.113.9", forwarded=None):
@@ -92,7 +92,7 @@ class EndpointTests(unittest.TestCase):
 
     def setUp(self):
         from fastapi.testclient import TestClient
-        import data_agent.api.main_api as main_api
+        import datavyn.api.main_api as main_api
         self.main_api = main_api
         self.client = TestClient(main_api.app)
 
@@ -111,7 +111,7 @@ class EndpointTests(unittest.TestCase):
         limiter = self.main_api._SlidingWindowLimiter(2)
         headers = {"X-API-Key": "test-api-key"}
         fake_agent = mock.MagicMock()
-        from data_agent.models.results import build_run_result
+        from datavyn.models.results import build_run_result
         fake_agent.invoke.return_value = {"messages": [], "route_response": "",
                                           "result": build_run_result([], None)}
         env = {"APP_API_KEY": "test-api-key"}  # keep the key; no proxy hops configured

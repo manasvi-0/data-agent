@@ -12,14 +12,14 @@ from fastapi.responses import JSONResponse
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from data_agent.agents.data_agent import build_data_agent
-from data_agent.config import load_env_file, settings_from_env
-from data_agent.utils.observability import client_ip, configure_logging
+from datavyn.agents.orchestrator import build_datavyn
+from datavyn.config import load_env_file, settings_from_env
+from datavyn.utils.observability import client_ip, configure_logging
 
 # Server entry point: load .env explicitly here, never from the library itself.
 load_env_file()
 configure_logging()
-logger = logging.getLogger("data_agent.api")
+logger = logging.getLogger("datavyn.api")
 
 _agent = None
 
@@ -34,10 +34,10 @@ def get_agent():
     """Build the orchestration graph on first use, from settings read at that time."""
     global _agent
     if _agent is None:
-        _agent = build_data_agent(settings_from_env())
+        _agent = build_datavyn(settings_from_env())
     return _agent
 
-MAX_BODY_BYTES = 8 * 1024          # reject request bodies larger than this (by Content-Length)
+MAX_BODY_BYTES = 8 * 1024          # reject request bodies larger than this (declared or actual)
 MAX_MESSAGE_CHARS = 2000           # maximum length of a user question
 
 
@@ -105,12 +105,58 @@ async def request_logging(request: Request, call_next):
     return response
 
 
-@app.middleware("http")
-async def limit_request_size(request: Request, call_next):
-    length = request.headers.get("content-length")
-    if length is not None and length.isdigit() and int(length) > MAX_BODY_BYTES:
-        return JSONResponse(status_code=413, content={"detail": "Request body too large."})
-    return await call_next(request)
+class BodySizeLimitMiddleware:
+    """
+    Refuse request bodies larger than max_bytes with HTTP 413.
+
+    A declared Content-Length is checked first. Then the body is read, up to the limit,
+    before the application sees the request, so a chunked body (no Content-Length) is
+    limited too. Memory use is bounded by the limit plus one network chunk.
+    """
+
+    def __init__(self, app, max_bytes: int):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        declared = dict(scope.get("headers", [])).get(b"content-length")
+        if declared is not None and declared.isdigit() and int(declared) > self.max_bytes:
+            await self._too_large(scope, receive, send)
+            return
+
+        chunks, total = [], 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            body = message.get("body", b"")
+            total += len(body)
+            if total > self.max_bytes:
+                await self._too_large(scope, receive, send)
+                return
+            chunks.append(body)
+            if not message.get("more_body", False):
+                break
+
+        pending = [{"type": "http.request", "body": b"".join(chunks), "more_body": False}]
+
+        async def replay_receive():
+            if pending:
+                return pending.pop()
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
+
+    @staticmethod
+    async def _too_large(scope, receive, send):
+        response = JSONResponse(status_code=413, content={"detail": "Request body too large."})
+        await response(scope, receive, send)
+
+
+app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_BODY_BYTES)
 
 
 # ----------------------------- Authentication & limits -----------------------------

@@ -1,14 +1,14 @@
 from langgraph.graph import StateGraph, START, END
 
-from data_agent.agents.etl_analyst import build_etl_analyst, etl_input
-from data_agent.agents.sql_analyst import build_sql_analyst, sql_input
-from data_agent.config import Settings, settings_from_env
-from data_agent.models.results import build_run_result
-from data_agent.models.schema import DataAgentSchema, RouterSchema
-from data_agent.utils.llm_pick import pick_llm
+from datavyn.agents.etl_analyst import build_etl_analyst, etl_input
+from datavyn.agents.sql_analyst import build_sql_analyst, sql_input
+from datavyn.config import Settings, settings_from_env
+from datavyn.models.results import build_run_result
+from datavyn.models.schema import DataAgentSchema, RouterSchema
+from datavyn.utils.llm_pick import pick_llm
 
 
-def build_data_agent(settings: Settings | None = None):
+def build_datavyn(settings: Settings | None = None):
     """
     Compile the top-level router graph for the given configuration.
 
@@ -35,7 +35,8 @@ def build_data_agent(settings: Settings | None = None):
         response = etl_analyst.invoke(sent)
         # The sub-graph returns its input followed by what it produced; keep only the latter.
         return {"messages": response['messages'][len(sent['messages']):],
-                "tool_call_limit_reached": response.get("tool_call_limit_reached", False)}
+                "tool_call_limit_reached": response.get("tool_call_limit_reached", False),
+                "tool_limit_reason": response.get("tool_limit_reason", "")}
 
     def sql_node(state: DataAgentSchema):
         message = state.messages[-1].content
@@ -45,7 +46,8 @@ def build_data_agent(settings: Settings | None = None):
     def finalize(state: DataAgentSchema):
         """Decide the request's outcome in the core, so every caller gets the same answer."""
         return {"result": build_run_result(state.messages, state.route_response, state.sql_result,
-                                           tool_call_limit_reached=state.tool_call_limit_reached)}
+                                           tool_call_limit_reached=state.tool_call_limit_reached,
+                                           tool_limit_reason=state.tool_limit_reason or None)}
 
     def route_edge(state: DataAgentSchema) -> str:
         if state.route_response == "sql":

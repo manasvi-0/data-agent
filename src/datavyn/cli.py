@@ -1,5 +1,5 @@
 """
-Command-line interface: `data-agent ask|sql|etl|serve`.
+Command-line interface: `datavyn ask|sql|etl|serve`.
 
 Exit codes:
   0  the request succeeded
@@ -15,14 +15,14 @@ import os
 import sys
 from typing import Optional, Sequence
 
-from data_agent.config import LLMConfigurationError, load_env_file
+from datavyn.config import LLMConfigurationError, load_env_file
 
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_CONFIG = 2
 EXIT_UNEXPECTED = 3
 
-SERVER_HINT = "The HTTP API needs the server extra. Install it with: pip install 'data-agent[server]'"
+SERVER_HINT = "The HTTP API needs the server extra. Install it with: pip install 'datavyn[server]'"
 
 
 def _add_common(parser: argparse.ArgumentParser) -> None:
@@ -34,7 +34,7 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="data-agent",
+        prog="datavyn",
         description="Ask questions of your database or extract data from public APIs.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -49,9 +49,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     etl = commands.add_parser("etl", help="run an extract or transform request directly (no database needed)")
     etl.add_argument("request", help="the extraction or transformation request")
+    etl.add_argument("--expect", metavar="OPS",
+                     help="comma-separated operations that must complete, e.g. extract,transform")
     _add_common(etl)
 
-    serve = commands.add_parser("serve", help="run the optional HTTP API (needs data-agent[server])")
+    serve = commands.add_parser("serve", help="run the optional HTTP API (needs datavyn[server])")
     serve.add_argument("--host", default="127.0.0.1", help="interface to bind (default: 127.0.0.1)")
     serve.add_argument("--port", type=int, default=8000, help="port (default: 8000)")
     serve.add_argument("--env-file", default=".env", help="env file to load (default: .env)")
@@ -62,7 +64,7 @@ def _serve(args: argparse.Namespace) -> int:
     load_env_file(args.env_file)
     try:
         import uvicorn
-        from data_agent.api.main_api import app
+        from datavyn.api.main_api import app
     except ImportError:
         print(SERVER_HINT, file=sys.stderr)
         return EXIT_CONFIG
@@ -73,7 +75,7 @@ def _serve(args: argparse.Namespace) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
-    from data_agent.client import DataAgent
+    from datavyn.client import DataAgent
 
     load_env_file(args.env_file)
     try:
@@ -88,7 +90,8 @@ def _run(args: argparse.Namespace) -> int:
         elif args.command == "sql":
             result = agent.sql.run(args.question)
         else:
-            result = agent.etl.run(args.request)
+            expected = args.expect.split(",") if args.expect else None
+            result = agent.etl.run(args.request, expected_operations=expected)
     except LLMConfigurationError as error:
         print(f"Configuration error: {error}", file=sys.stderr)
         return EXIT_CONFIG

@@ -1,12 +1,12 @@
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph import StateGraph, START, END
 
-from data_agent.config import Settings, require_database
-from data_agent.models.results import SQLResult
-from data_agent.models.schema import AgentSchema
-from data_agent.utils.database import DatabaseUtil, SchemaUnavailableError
-from data_agent.utils.llm_pick import pick_llm
-from data_agent.utils.sql_guard import UnsafeSQLError, validate_readonly_select
+from datavyn.config import Settings, require_database
+from datavyn.models.results import SQLResult
+from datavyn.models.schema import AgentSchema
+from datavyn.utils.database import DatabaseUtil, SchemaUnavailableError
+from datavyn.utils.llm_pick import pick_llm
+from datavyn.utils.sql_guard import UnsafeSQLError, referenced_identifiers, validate_readonly_select
 
 
 def _connection_failure(message: str) -> SQLResult:
@@ -44,7 +44,8 @@ def build_sql_analyst(settings: Settings):
             database = require_database(settings_)
         except RuntimeError:
             return None, _connection_failure("No database is configured for this agent.")
-        handle = DatabaseUtil(database.as_psycopg2_kwargs())
+        handle = DatabaseUtil(database.as_psycopg2_kwargs(), sample_rows=settings_.privacy.sample_rows,
+                              excluded_columns=settings_.privacy.excluded_columns)
         if handle.connection is None:
             return None, _connection_failure("The database is not available, so the query was not run.")
         return handle, None
@@ -112,8 +113,13 @@ def build_sql_analyst(settings: Settings):
     # primary controls; this rejects anything that is not a single read-only SELECT.
     def is_safe_sql(state: AgentSchema) -> dict:
         try:
+            query = validate_readonly_select(state.generated_sql_query)
+            excluded = sorted(referenced_identifiers(query) & set(settings.privacy.excluded_columns))
+            if excluded:
+                # Fail closed: a query that names an excluded column never runs.
+                raise UnsafeSQLError(f"The query refers to excluded column(s): {', '.join(excluded)}.")
             return {
-                "generated_sql_query": validate_readonly_select(state.generated_sql_query),
+                "generated_sql_query": query,
                 "is_safe": "Yes",
                 "comments": "The query is a single read-only SELECT statement.",
             }

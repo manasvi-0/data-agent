@@ -21,11 +21,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 os.environ["APP_API_KEY"] = "test-api-key"
 
-from data_agent.agents.etl_analyst import make_tools  # noqa: E402
-from data_agent.config import Settings  # noqa: E402
-from data_agent.models.schema import TransformSpec, TransformStep  # noqa: E402
-from data_agent.utils import etl_tools  # noqa: E402
-from data_agent.utils.etl_tools import ETLTools, _reserve_output_path  # noqa: E402
+from datavyn.agents.etl_analyst import make_tools  # noqa: E402
+from datavyn.config import Settings  # noqa: E402
+from datavyn.models.schema import TransformSpec, TransformStep  # noqa: E402
+from datavyn.utils import etl_tools  # noqa: E402
+from datavyn.utils.etl_tools import ETLTools, _reserve_output_path  # noqa: E402
 
 PUBLIC_URL = "https://8.8.8.8/users"  # IP literal: no DNS lookup
 USERS = [{"id": 1, "name": "Leanne"}, {"id": 2, "name": "Ervin"}]
@@ -37,6 +37,25 @@ class FakeResponse:
     def __init__(self, payload):
         self.status_code = 200
         self._body = json.dumps(payload).encode()
+
+    # Raw-response interface used by utils/safe_http.py
+    headers = {}
+
+    @property
+    def status(self):
+        return self.status_code
+
+    def stream(self, chunk_size=65536, decode_content=True):
+        return self.iter_content(chunk_size)
+
+    def drain_conn(self):
+        pass
+
+    def release_conn(self):
+        pass
+
+    def close(self):
+        pass
 
     def iter_content(self, chunk_size):
         yield self._body
@@ -59,7 +78,7 @@ class OutputTestCase(unittest.TestCase):
         self.tool = ETLTools(data_dir=self.tmp)
 
     def fetch(self, payload):
-        get = mock.patch("data_agent.utils.etl_tools.requests.get",
+        get = mock.patch("datavyn.utils.safe_http._send_request",
                          side_effect=lambda *a, **k: FakeResponse(payload))
         get.start()
         self.addCleanup(get.stop)

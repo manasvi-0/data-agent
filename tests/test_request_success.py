@@ -23,9 +23,9 @@ os.environ["APP_API_KEY"] = "test-api-key"
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage  # noqa: E402
 
-from data_agent.models.results import build_run_result  # noqa: E402
-from data_agent.models.schema import ETLAgentSchema  # noqa: E402
-from data_agent.utils.tool_result import ToolResult, latest_results, request_succeeded  # noqa: E402
+from datavyn.models.results import build_run_result  # noqa: E402
+from datavyn.models.schema import ETLAgentSchema  # noqa: E402
+from datavyn.utils.tool_result import ToolResult, latest_results, request_succeeded  # noqa: E402
 
 PUBLIC_URL = "https://8.8.8.8/users"          # IP literal: no DNS lookup
 PRIVATE_URL = "http://127.0.0.1:8080/users"   # refused by the SSRF guard before any request
@@ -36,6 +36,25 @@ class FakeResponse:
     def __init__(self, payload):
         self.status_code = 200
         self._body = json.dumps(payload).encode()
+
+    # Raw-response interface used by utils/safe_http.py
+    headers = {}
+
+    @property
+    def status(self):
+        return self.status_code
+
+    def stream(self, chunk_size=65536, decode_content=True):
+        return self.iter_content(chunk_size)
+
+    def drain_conn(self):
+        pass
+
+    def release_conn(self):
+        pass
+
+    def close(self):
+        pass
 
     def iter_content(self, chunk_size):
         yield self._body
@@ -117,8 +136,8 @@ class ToolNodeFlowTests(unittest.TestCase):
     """Drive the real ETL tool_node (no LLM) and then apply the success rule."""
 
     def setUp(self):
-        from data_agent.agents.etl_analyst import make_tools, run_tool_calls
-        from data_agent.config import Settings
+        from datavyn.agents.etl_analyst import make_tools, run_tool_calls
+        from datavyn.config import Settings
         self.run_tool_calls = run_tool_calls
         self.tmp = Path(tempfile.mkdtemp()).resolve()
         self.tools = make_tools(Settings(data_dir=self.tmp))
@@ -132,7 +151,7 @@ class ToolNodeFlowTests(unittest.TestCase):
         first = tool_call_msg("extract_load_tool", {"url": PRIVATE_URL, "output_folder": self.out, "format": "csv"}, "c1")
         messages = self.run_tool([first])
         second = tool_call_msg("extract_load_tool", {"url": PUBLIC_URL, "output_folder": self.out, "format": "csv"}, "c2")
-        with mock.patch("data_agent.utils.etl_tools.requests.get", return_value=FakeResponse(USERS)):
+        with mock.patch("datavyn.utils.safe_http._send_request", return_value=FakeResponse(USERS)):
             messages = self.run_tool(messages + [second])
 
         results = latest_results(messages)
@@ -150,7 +169,7 @@ class ToolNodeFlowTests(unittest.TestCase):
 
     def test_4_successful_extraction_then_failed_transform(self):
         extract = tool_call_msg("extract_load_tool", {"url": PUBLIC_URL, "output_folder": self.out, "format": "csv"}, "c1")
-        with mock.patch("data_agent.utils.etl_tools.requests.get", return_value=FakeResponse(USERS)):
+        with mock.patch("datavyn.utils.safe_http._send_request", return_value=FakeResponse(USERS)):
             messages = self.run_tool([extract])
         # Transform input does not exist: fails before any LLM call is made.
         transform = tool_call_msg("transform_load_tool", {
@@ -170,7 +189,7 @@ class ChatIndependenceTests(unittest.TestCase):
 
     def setUp(self):
         from fastapi.testclient import TestClient
-        import data_agent.api.main_api as main_api
+        import datavyn.api.main_api as main_api
         self.client = TestClient(main_api.app)
         self.agent = mock.MagicMock()
         for patch in (

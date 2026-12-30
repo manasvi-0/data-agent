@@ -21,7 +21,7 @@ os.environ["APP_API_KEY"] = "test-api-key"
 
 import requests  # noqa: E402
 
-from data_agent.utils.etl_tools import ETLTools  # noqa: E402
+from datavyn.utils.etl_tools import ETLTools  # noqa: E402
 
 # Public IP literal: passes the SSRF check without DNS lookups.
 PUBLIC_URL = "https://8.8.8.8/users"
@@ -40,6 +40,25 @@ class FakeResponse:
     def __init__(self, body: bytes, status: int = 200, chunks=None):
         self.status_code = status
         self._chunks = chunks if chunks is not None else [body]
+
+    # Raw-response interface used by utils/safe_http.py
+    headers = {}
+
+    @property
+    def status(self):
+        return self.status_code
+
+    def stream(self, chunk_size=65536, decode_content=True):
+        return self.iter_content(chunk_size)
+
+    def drain_conn(self):
+        pass
+
+    def release_conn(self):
+        pass
+
+    def close(self):
+        pass
 
     def iter_content(self, chunk_size):
         yield from self._chunks
@@ -67,7 +86,7 @@ class ExtractionTests(unittest.TestCase):
 
     def extract(self, payload, status=200, url=PUBLIC_URL, fmt="csv"):
         body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
-        with mock.patch("data_agent.utils.etl_tools.requests.get", return_value=FakeResponse(body, status)):
+        with mock.patch("datavyn.utils.safe_http._send_request", return_value=FakeResponse(body, status)):
             return self.tool.extract_load(url, self.out_dir, fmt)
 
     def outputs(self, ext="csv"):
@@ -165,11 +184,11 @@ class ExtractionTests(unittest.TestCase):
         self.assertEqual(self.outputs(), [])
 
     def test_redirect_is_refused(self):
-        self.assertIn("redirects are not followed", self.extract(USERS, status=301).error)
+        self.assertIn("refused", self.extract(USERS, status=301).error)  # no Location: never followed blindly
 
     def test_oversized_response_is_refused(self):
         chunks = [b"x" * (6 * 1024 * 1024), b"x" * (6 * 1024 * 1024)]
-        with mock.patch("data_agent.utils.etl_tools.requests.get", return_value=FakeResponse(b"", chunks=chunks)):
+        with mock.patch("datavyn.utils.safe_http._send_request", return_value=FakeResponse(b"", chunks=chunks)):
             result = self.tool.extract_load(PUBLIC_URL, self.out_dir, "csv")
         self.assertIn("larger than the allowed size", result.error)
 
@@ -179,14 +198,14 @@ class ExtractionTests(unittest.TestCase):
     # --- security protections still apply ------------------------------------------
 
     def test_private_address_is_blocked_and_never_fetched(self):
-        with mock.patch("data_agent.utils.etl_tools.requests.get") as get:
+        with mock.patch("datavyn.utils.safe_http._send_request") as get:
             result = self.tool.extract_load("http://169.254.169.254/latest/meta-data", self.out_dir, "csv")
         get.assert_not_called()
         self.assertFalse(result.success)
         self.assertIn("Extraction refused", result.error)
 
     def test_output_outside_data_folder_is_blocked(self):
-        with mock.patch("data_agent.utils.etl_tools.requests.get") as get:
+        with mock.patch("datavyn.utils.safe_http._send_request") as get:
             result = self.tool.extract_load(PUBLIC_URL, "/etc", "csv")
         get.assert_not_called()
         self.assertIn("Extraction refused", result.error)

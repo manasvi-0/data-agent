@@ -11,12 +11,35 @@ from typing import Any, Iterable, Literal, Optional
 from langchain_core.messages import BaseMessage
 from pydantic import BaseModel, Field
 
-from data_agent.utils.tool_result import ToolResult, latest_results, request_succeeded
+from datavyn.utils.tool_result import ToolResult, latest_results, request_succeeded
 
 SQLStatus = Literal["success", "empty", "rejected", "connection_error", "schema_error", "execution_error"]
 
 # Statuses where the query ran as intended. An empty result is a valid answer, not a failure.
 SQL_SUCCESS_STATUSES = ("success", "empty")
+
+ETL_OPERATIONS = ("extract", "transform")
+
+
+def normalise_expected_operations(expected) -> Optional[tuple]:
+    """
+    Validate the caller's expected ETL operations. None means no expectation.
+    Raises ValueError for an empty list or any name other than extract or transform.
+    """
+    if expected is None:
+        return None
+    if isinstance(expected, str):
+        expected = [part for part in expected.split(",")]
+    try:
+        names = [str(name).strip().lower() for name in expected]
+    except TypeError:
+        raise ValueError("expected operations must be a list of 'extract' and/or 'transform'.") from None
+    if not names:
+        raise ValueError("expected operations must name at least one operation.")
+    unknown = sorted({name for name in names if name not in ETL_OPERATIONS})
+    if unknown:
+        raise ValueError(f"Unknown ETL operation(s): {', '.join(unknown)}. Use extract and/or transform.")
+    return tuple(dict.fromkeys(names))
 
 
 class SQLResult(BaseModel):
@@ -41,7 +64,7 @@ class RunResult(BaseModel):
     status is one of:
       SQL:  success, empty (no rows, still a success), rejected, connection_error,
             schema_error, execution_error
-      ETL:  success, etl_failed, etl_not_run, tool_limit_exceeded
+      ETL:  success, etl_failed, etl_not_run, etl_incomplete, tool_limit_exceeded
       other: no_route
 
     ETL success means that at least one operation ran and that every operation that
@@ -58,6 +81,8 @@ class RunResult(BaseModel):
     sql: Optional[SQLResult] = Field(None, description="SQL outcome, for SQL requests")
     operations: list[ToolResult] = Field(default_factory=list,
                                          description="Latest result of each ETL operation, for ETL requests")
+    missing_operations: list[str] = Field(default_factory=list,
+                                          description="Expected ETL operations that did not run successfully")
 
 
 def message_text(message: Optional[BaseMessage]) -> str:
@@ -73,7 +98,9 @@ def message_text(message: Optional[BaseMessage]) -> str:
 
 
 def build_run_result(messages: Iterable, route: Optional[str], sql_result: Optional[SQLResult] = None,
-                     tool_call_limit_reached: bool = False) -> RunResult:
+                     tool_call_limit_reached: bool = False,
+                     expected_operations: Optional[tuple] = None,
+                     tool_limit_reason: Optional[str] = None) -> RunResult:
     """
     Decide the outcome of a request from the messages it produced and, for SQL,
     the SQL result. The LLM's final wording never decides success.
@@ -93,18 +120,31 @@ def build_run_result(messages: Iterable, route: Optional[str], sql_result: Optio
         results = latest_results(messages)
         if tool_call_limit_reached:
             return RunResult(route=route, success=False, status="tool_limit_exceeded", message=message,
-                             error="The ETL tool-call limit was reached; the request was stopped.",
+                             error=tool_limit_reason or "The ETL tool-call limit was reached; the request was stopped.",
                              operations=list(results.values()))
         success = request_succeeded(messages, route)
         failed = [r for r in results.values() if not r.success]
+        expected = tuple(expected_operations or ())
+        missing = [name for name in expected if name not in results]
+        operations = list(results.values())
+        if success and missing:
+            # Every operation that ran succeeded, but a required one never ran.
+            return RunResult(route=route, success=False, status="etl_incomplete", message=message,
+                             error=f"Expected ETL operation(s) not completed: {', '.join(missing)}.",
+                             operations=operations, missing_operations=missing)
         if success:
-            status, error = "success", None
-        elif results:
-            status, error = "etl_failed", (failed[0].error if failed else "etl_failed")
-        else:
-            status, error = "etl_not_run", "No ETL operation was carried out."
-        return RunResult(route=route, success=success, status=status, message=message,
-                         error=error, operations=list(results.values()))
+            return RunResult(route=route, success=True, status="success", message=message,
+                             operations=operations)
+        if results:
+            return RunResult(route=route, success=False, status="etl_failed", message=message,
+                             error=failed[0].error if failed else "etl_failed",
+                             operations=operations, missing_operations=missing)
+        if expected:
+            return RunResult(route=route, success=False, status="etl_incomplete", message=message,
+                             error=f"Expected ETL operation(s) not completed: {', '.join(missing)}.",
+                             missing_operations=missing)
+        return RunResult(route=route, success=False, status="etl_not_run", message=message,
+                         error="No ETL operation was carried out.")
 
     return RunResult(route=route, success=False, status="no_route", message=message,
                      error="The request was not routed to SQL or ETL.")

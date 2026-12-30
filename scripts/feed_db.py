@@ -1,8 +1,21 @@
 import os
-import csv
 import psycopg2
 from psycopg2 import sql
 from dotenv import load_dotenv
+
+# SAFETY GATE. This script TRUNCATES public.users, vehicles, rides, payments and ratings,
+# then reloads them from CSV. It refuses to run unless all of these hold:
+#   1. it is run directly (python scripts/feed_db.py), not imported;
+#   2. FEED_DB_CONFIRM_TRUNCATE is set in the shell environment to exactly the value below.
+# A .env file cannot satisfy the gate, because it is checked before .env is loaded.
+_CONFIRM_VALUE = "yes-truncate-my-tables"
+if __name__ != "__main__" or os.environ.get("FEED_DB_CONFIRM_TRUNCATE") != _CONFIRM_VALUE:
+    raise SystemExit(
+        "scripts/feed_db.py truncates the application tables and reloads them. Refusing to run. "
+        "Only if you intend that, set FEED_DB_CONFIRM_TRUNCATE=yes-truncate-my-tables in the shell "
+        "and run: python scripts/feed_db.py"
+    )
+
 load_dotenv()
 
 if 'port' not in os.environ:

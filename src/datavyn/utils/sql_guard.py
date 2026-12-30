@@ -50,6 +50,22 @@ _FORBIDDEN_TOKENS = _FORBIDDEN_KEYWORDS | _FORBIDDEN_FUNCTIONS
 _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
+_IDENT_RE = re.compile(r"\w+")  # Unicode-aware: a non-ASCII letter never splits a name
+
+
+def referenced_identifiers(query: str) -> set:
+    """
+    Lower-cased identifiers the query refers to: unquoted words and quoted identifiers.
+    String literals and comments are ignored, so a value such as 'email' in a WHERE clause
+    does not count as a reference to a column named email.
+    """
+    quoted: list = []
+    code = _mask_literals_and_comments(_strip_code_fences(query), quoted)
+    names = {word.lower() for word in _IDENT_RE.findall(code)}
+    names.update(name.lower() for name in quoted)
+    return names
+
+
 class UnsafeSQLError(ValueError):
     """Raised when a query is not an allowed read-only SELECT statement."""
 
@@ -63,10 +79,12 @@ def _strip_code_fences(query: str) -> str:
     return text.strip()
 
 
-def _mask_literals_and_comments(sql: str) -> str:
+def _mask_literals_and_comments(sql: str, quoted_identifiers: list | None = None) -> str:
     """
     Return `sql` with string literals, quoted identifiers and comments replaced
     by spaces, so that only real SQL tokens remain for keyword checks.
+    The text of each double-quoted identifier is appended to `quoted_identifiers`
+    when a list is given (doubled quotes unescaped).
     Raises UnsafeSQLError on unterminated literals or comments.
     """
     out = []
@@ -89,15 +107,20 @@ def _mask_literals_and_comments(sql: str) -> str:
         elif ch in ("'", '"'):                            # string literal / quoted identifier
             quote = ch
             j = i + 1
+            text = []
             while True:
                 if j >= n:
                     raise UnsafeSQLError("Unterminated quoted text.")
                 if sql[j] == quote:
                     if j + 1 < n and sql[j + 1] == quote:  # doubled quote = escaped
+                        text.append(quote)
                         j += 2
                         continue
                     break
+                text.append(sql[j])
                 j += 1
+            if quote == '"' and quoted_identifiers is not None:
+                quoted_identifiers.append("".join(text))
             out.append(" ")
             i = j + 1
         else:
@@ -126,7 +149,18 @@ def validate_readonly_select(query) -> str:
     if text.endswith(";"):
         text = text[:-1].rstrip()
 
-    code = _mask_literals_and_comments(text)
+    quoted: list = []
+    code = _mask_literals_and_comments(text, quoted)
+
+    # A quoted identifier is not a keyword, but PostgreSQL still runs "pg_sleep"(1) as a call
+    # to pg_sleep. So a quoted name that equals a forbidden keyword or function is rejected too.
+    for name in quoted:
+        if not name.strip():
+            raise UnsafeSQLError("Empty quoted identifier.")
+        if "\x00" in name:
+            raise UnsafeSQLError("Quoted identifier contains a NUL character.")
+        if name.strip().upper() in _FORBIDDEN_TOKENS:
+            raise UnsafeSQLError("A quoted identifier names a forbidden keyword or function.")
 
     if ";" in code:
         raise UnsafeSQLError("Multiple statements are not allowed.")

@@ -19,9 +19,9 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 os.environ["APP_API_KEY"] = "test-api-key"
 
-from data_agent.cli import EXIT_CONFIG, EXIT_FAILED, EXIT_OK, EXIT_UNEXPECTED, build_parser, main  # noqa: E402
-from data_agent.config import LLMConfigurationError  # noqa: E402
-from data_agent.models.results import RunResult, SQLResult  # noqa: E402
+from datavyn.cli import EXIT_CONFIG, EXIT_FAILED, EXIT_OK, EXIT_UNEXPECTED, build_parser, main  # noqa: E402
+from datavyn.config import LLMConfigurationError  # noqa: E402
+from datavyn.models.results import RunResult, SQLResult  # noqa: E402
 
 SECRET = "sk-cli-SECRET-KEY-55555"
 
@@ -52,7 +52,7 @@ class CLITestCase(unittest.TestCase):
             stack.enter_context(redirect_stdout(out))
             stack.enter_context(redirect_stderr(err))
             if agent is not None:
-                stack.enter_context(mock.patch("data_agent.client.DataAgent", return_value=agent))
+                stack.enter_context(mock.patch("datavyn.client.DataAgent", return_value=agent))
             code = main(argv + ["--env-file", str(self.tmp / "none.env")])
         return code, out.getvalue(), err.getvalue()
 
@@ -84,7 +84,7 @@ class CommandTests(CLITestCase):
         agent = fake_agent()
         code, _, _ = self.run_cli(["etl", "extract users"], agent)
         self.assertEqual(code, EXIT_OK)
-        agent.etl.run.assert_called_once_with("extract users")
+        agent.etl.run.assert_called_once_with("extract users", expected_operations=None)
 
     def test_failed_result_exits_one_and_reports_status_on_stderr(self):
         code, out, err = self.run_cli(["ask", "drop users"], fake_agent(run=FAILURE))
@@ -103,7 +103,7 @@ class CommandTests(CLITestCase):
         agent = fake_agent()
         factory = mock.MagicMock(return_value=agent)
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch("data_agent.client.DataAgent", factory), redirect_stdout(out), redirect_stderr(err):
+        with mock.patch("datavyn.client.DataAgent", factory), redirect_stdout(out), redirect_stderr(err):
             main(["ask", "q", "--provider", "anthropic", "--model", "claude-x",
                   "--env-file", str(self.tmp / "none.env")])
         factory.assert_called_once_with(provider="anthropic", model="claude-x")
@@ -164,7 +164,7 @@ class EnvFileTests(CLITestCase):
             seen["model"] = os.environ.get("DATA_AGENT_LLM_MODEL")
             return fake_agent()
 
-        with mock.patch("data_agent.client.DataAgent", side_effect=factory), \
+        with mock.patch("datavyn.client.DataAgent", side_effect=factory), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             main(["ask", "q", "--env-file", str(env_file)])
         self.assertEqual(seen["model"], "model-from-file")
@@ -180,7 +180,7 @@ class ServeTests(CLITestCase):
         with mock.patch.dict(sys.modules, {"uvicorn": None}):
             code, _, err = self.run_cli(["serve"])
         self.assertEqual(code, EXIT_CONFIG)
-        self.assertIn("pip install 'data-agent[server]'", err)
+        self.assertIn("pip install 'datavyn[server]'", err)
 
     def test_serve_runs_uvicorn_on_the_requested_address(self):
         import uvicorn

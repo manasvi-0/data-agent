@@ -7,14 +7,15 @@ from datetime import datetime, timezone
 import pandas as pd
 import requests
 
-from data_agent.models.schema import TransformSpec
+from datavyn.models.schema import TransformSpec
 from pathlib import Path
 from typing import Optional
 
-from data_agent.config import default_data_dir
-from data_agent.utils.security import UnsafePathError, UnsafeURLError, resolve_data_path, validate_public_http_url
-from data_agent.utils.tool_result import ToolResult
-from data_agent.utils.transform_ops import apply_transform_spec
+from datavyn.config import default_data_dir
+from datavyn.utils.safe_http import fetch_public
+from datavyn.utils.security import UnsafePathError, UnsafeURLError, resolve_data_path
+from datavyn.utils.tool_result import ToolResult
+from datavyn.utils.transform_ops import apply_transform_spec
 
 REQUEST_TIMEOUT = (5, 20)            # (connect, read) seconds
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MB cap on downloaded payloads
@@ -71,10 +72,30 @@ def _write_result(target: Path, write, overwrite: bool) -> None:
         raise
 
 
+def _read_json(path: Path) -> pd.DataFrame:
+    """
+    Read a standard JSON document (an array of records, or one object) or JSON Lines
+    (one record per line). Standard JSON is tried first, so existing files read as before.
+    """
+    try:
+        return pd.read_json(path)
+    except ValueError:
+        pass
+    try:
+        return pd.read_json(path, lines=True)
+    except ValueError:
+        raise ValueError("The file is neither a JSON document nor JSON Lines.") from None
+
+
 class ETLTools:
-    def __init__(self, data_dir: Optional[Path] = None):
-        """`data_dir` is the only folder this tool may read from or write to."""
+    def __init__(self, data_dir: Optional[Path] = None, *, preview_rows: int = 3, excluded_columns=()):
+        """
+        `data_dir` is the only folder this tool may read from or write to.
+        preview_rows and excluded_columns control what transform planning may send to the LLM.
+        """
         self.data_dir = Path(data_dir).resolve() if data_dir else default_data_dir()
+        self.preview_rows = preview_rows
+        self.excluded = {str(name).lower() for name in excluded_columns}
 
     def extract_load(self, url: str, output_folder: str, format: str, overwrite: bool = False) -> ToolResult:
         """
@@ -92,17 +113,19 @@ class ETLTools:
             return _fail("extract", f"Unsupported format: {format}. Use one of {', '.join(EXTRACT_FORMATS)}.")
 
         try:
-            url = validate_public_http_url(url)
             out_dir = resolve_data_path(output_folder, base=self.data_dir)
-        except (UnsafeURLError, ValueError) as e:
+        except ValueError as e:
             return _fail("extract", f"Extraction refused: {e}")
 
+        # The URL is checked and its address pinned inside fetch_public: one DNS lookup per hop.
         try:
-            with requests.get(url, timeout=REQUEST_TIMEOUT, stream=True, allow_redirects=False) as response:
+            with fetch_public(url, timeout=REQUEST_TIMEOUT) as response:
                 if 300 <= response.status_code < 400:
-                    return _fail("extract", "Extraction refused: redirects are not followed for security reasons.")
+                    return _fail("extract", "Extraction refused: unexpected redirect response.")
                 response.raise_for_status()
                 body = self._read_limited(response)
+        except UnsafeURLError as e:
+            return _fail("extract", f"Extraction refused: {e}")
         except requests.exceptions.RequestException as e:
             return _fail("extract", f"Failed to fetch data: {type(e).__name__}.")
         except ValueError as e:  # raised by _read_limited when the payload is too large
@@ -183,25 +206,29 @@ class ETLTools:
         suffix = file_path.suffix.lower()
         if suffix == ".csv":
             return pd.read_csv(file_path)
-        if suffix == ".json":
-            return pd.read_json(file_path)
+        if suffix in (".json", ".jsonl"):
+            return _read_json(file_path)
         if suffix == ".parquet":
             return pd.read_parquet(file_path)
         raise ValueError(f"Unsupported file format: {suffix or '(none)'}")
 
     def transform_load_context(self,file_path:str,output_folder:str,output_format:str):
         """
-        Return the column names and first 3 rows of a data file, for use as LLM context.
+        Return the column names and the first preview_rows rows of a data file (default 3), for use as LLM context.
 
         Args:
         file_path :str = The path to the file containing the data to be transformed (must be inside data/).
 
         Returns :
-        str: The first 3 rows as text.
+        str: Column names and, when preview_rows > 0, the first rows as text.
+             Excluded columns are removed from both. Nothing else from the file is included.
         """
         path = resolve_data_path(file_path, must_exist=True, base=self.data_dir)
         df = self._read_table(path)
-        return str(df.head(3))
+        df = df[[column for column in df.columns if str(column).lower() not in self.excluded]]
+        if self.preview_rows <= 0:
+            return "Columns: " + ", ".join(str(column) for column in df.columns)
+        return str(df.head(self.preview_rows))
 
     def transform_file(self, file_path: str, output_folder: str, output_format: str, spec: TransformSpec,
                        overwrite: bool = False) -> ToolResult:

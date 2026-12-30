@@ -24,12 +24,12 @@ import psycopg2  # noqa: E402
 import psycopg2.errors  # noqa: E402
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage  # noqa: E402
 
-from data_agent.agents.data_agent import build_data_agent  # noqa: E402
-from data_agent.config import (  # noqa: E402
+from datavyn.agents.orchestrator import build_datavyn  # noqa: E402
+from datavyn.config import (  # noqa: E402
     DatabaseSettings, LLMConfigurationError, LLMSettings, Settings, settings_from_env,
 )
-from data_agent.models.results import RunResult, SQLResult, build_run_result  # noqa: E402
-from data_agent.utils.tool_result import ToolResult  # noqa: E402
+from datavyn.models.results import RunResult, SQLResult, build_run_result  # noqa: E402
+from datavyn.utils.tool_result import ToolResult  # noqa: E402
 from fakes import FakeConnection, ScriptedModel  # noqa: E402
 
 PUBLIC_URL = "https://8.8.8.8/users"          # IP literal: no DNS lookup
@@ -43,6 +43,25 @@ class FakeResponse:
     def __init__(self, payload):
         self.status_code = 200
         self._body = json.dumps(payload).encode()
+
+    # Raw-response interface used by utils/safe_http.py
+    headers = {}
+
+    @property
+    def status(self):
+        return self.status_code
+
+    def stream(self, chunk_size=65536, decode_content=True):
+        return self.iter_content(chunk_size)
+
+    def drain_conn(self):
+        pass
+
+    def release_conn(self):
+        pass
+
+    def close(self):
+        pass
 
     def iter_content(self, chunk_size):
         yield self._body
@@ -70,7 +89,7 @@ class GraphTestCase(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
-        self.connect = mock.patch("data_agent.utils.database.psycopg2.connect")
+        self.connect = mock.patch("datavyn.utils.database.psycopg2.connect")
         self.mock_connect = self.connect.start()
         self.addCleanup(self.connect.stop)
         self.conn = FakeConnection(rows=[(2,)], columns=["count"])
@@ -82,7 +101,7 @@ class GraphTestCase(unittest.TestCase):
         return Settings(llm=LLMSettings(custom_model=model), database=database, data_dir=self.tmp)
 
     def run_graph(self, model, question, **kwargs):
-        graph = build_data_agent(self.settings(model, **kwargs))
+        graph = build_datavyn(self.settings(model, **kwargs))
         return graph.invoke({"messages": [HumanMessage(content=question)], "route_response": ""})
 
 
@@ -104,7 +123,7 @@ class DuplicateMessageTests(GraphTestCase):
             tool_call("extract_load_tool", {"url": PUBLIC_URL, "output_folder": str(self.tmp / "e"),
                                             "format": "csv"}, "c2"),
         ], final_etl_text="Saved 2 rows.")
-        with mock.patch("data_agent.utils.etl_tools.requests.get", return_value=FakeResponse(USERS)):
+        with mock.patch("datavyn.utils.safe_http._send_request", return_value=FakeResponse(USERS)):
             out = self.run_graph(model, QUESTION_ETL)
         self.assertEqual(types(out["messages"]), [
             "HumanMessage", "AIMessage", "ToolMessage", "AIMessage", "ToolMessage", "AIMessage"])
@@ -123,7 +142,7 @@ class DuplicateMessageTests(GraphTestCase):
         self.assertEqual(types(out["messages"]), ["HumanMessage", "HumanMessage", "AIMessage"])
 
     def test_independent_invocations_do_not_share_history(self):
-        graph = build_data_agent(self.settings(ScriptedModel(route="etl", final_etl_text="ok")))
+        graph = build_datavyn(self.settings(ScriptedModel(route="etl", final_etl_text="ok")))
         first = graph.invoke({"messages": [HumanMessage(content="first question")], "route_response": ""})
         second = graph.invoke({"messages": [HumanMessage(content="second question")], "route_response": ""})
         self.assertEqual([m.content for m in first["messages"]], ["first question", "ok"])
@@ -289,7 +308,7 @@ class ETLExecutionTests(GraphTestCase):
 
     def setUp(self):
         super().setUp()
-        get = mock.patch("data_agent.utils.etl_tools.requests.get", return_value=FakeResponse(USERS))
+        get = mock.patch("datavyn.utils.safe_http._send_request", return_value=FakeResponse(USERS))
         self.get = get.start()
         self.addCleanup(get.stop)
         self.out = str(self.tmp / "extract")
@@ -351,7 +370,7 @@ class ChatSerialisationTests(unittest.TestCase):
 
     def setUp(self):
         from fastapi.testclient import TestClient
-        import data_agent.api.main_api as main_api
+        import datavyn.api.main_api as main_api
         self.client = TestClient(main_api.app)
         self.agent = mock.MagicMock()
         env = mock.patch.dict(os.environ, {"APP_API_KEY": "test-api-key"})
@@ -413,13 +432,13 @@ class ModelDefaultTests(unittest.TestCase):
             self.assertEqual(settings.llm.model_for(level), "my-model")
 
     def test_legacy_default_constants_are_gone(self):
-        import data_agent.config as config
+        import datavyn.config as config
         for name in ("DEFAULT_MODEL_LOW", "DEFAULT_MODEL_MEDIUM", "DEFAULT_MODEL_HIGH"):
             self.assertFalse(hasattr(config, name), name)
 
     def test_graph_builds_without_model_and_fails_clearly_on_request(self):
         settings = Settings(llm=LLMSettings(provider="openai", api_key="test-key-not-real"), data_dir=Path("."))
-        graph = build_data_agent(settings)  # building does not need a model
+        graph = build_datavyn(settings)  # building does not need a model
         with self.assertRaisesRegex(LLMConfigurationError, "No model configured"):
             graph.invoke({"messages": [HumanMessage(content="hi")], "route_response": ""})
 

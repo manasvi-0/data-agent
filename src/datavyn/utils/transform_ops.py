@@ -8,7 +8,7 @@ checked against the DataFrame before use, and values are coerced explicitly.
 """
 import pandas as pd
 
-from data_agent.models.schema import FilterCondition, TransformSpec, TransformStep
+from datavyn.models.schema import FilterCondition, TransformSpec, TransformStep
 
 
 def apply_transform_spec(df: pd.DataFrame, spec: TransformSpec) -> pd.DataFrame:

@@ -14,8 +14,8 @@ jobs:
   offline-tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Install Python 3.14
         run: uv python install 3.14
       - name: Install locked dependencies with all extras
@@ -27,8 +27,8 @@ jobs:
     needs: offline-tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Install Python 3.14
         run: uv python install 3.14
       - name: Build sdist and wheel
@@ -50,10 +50,10 @@ jobs:
           uv venv "$RUNNER_TEMP/wheel-venv" --python 3.14
           uv pip install --python "$RUNNER_TEMP/wheel-venv/bin/python" dist/*.whl
           cd "$RUNNER_TEMP"
-          env -i PATH="$RUNNER_TEMP/wheel-venv/bin:/usr/bin:/bin" HOME="$RUNNER_TEMP" data-agent --help
+          env -i PATH="$RUNNER_TEMP/wheel-venv/bin:/usr/bin:/bin" HOME="$RUNNER_TEMP" datavyn --help
           env -i PATH="$RUNNER_TEMP/wheel-venv/bin:/usr/bin:/bin" HOME="$RUNNER_TEMP" \
-            "$RUNNER_TEMP/wheel-venv/bin/python" -c "from data_agent import DataAgent, RunResult; print('import ok')"
-      - uses: actions/upload-artifact@v4
+            "$RUNNER_TEMP/wheel-venv/bin/python" -c "from datavyn import DataAgent, RunResult; print('import ok')"
+      - uses: actions/upload-artifact@v7
         with:
           name: distributions
           path: dist/

@@ -4,16 +4,17 @@ from langgraph.graph import StateGraph, START, END
 
 from langchain_core.messages import AIMessage, HumanMessage
 
-from data_agent.config import Settings
-from data_agent.models.schema import ETLAgentSchema, TransformSpec
-from data_agent.utils.etl_tools import ETLTools
-from data_agent.utils.llm_pick import pick_llm
-from data_agent.utils.tool_result import ToolResult
+from datavyn.config import Settings
+from datavyn.models.schema import ETLAgentSchema, TransformSpec
+from datavyn.utils.etl_tools import ETLTools
+from datavyn.utils.llm_pick import pick_llm
+from datavyn.utils.tool_result import ToolResult
 
 
 def make_tools(settings: Settings) -> list:
     """Build the ETL tools bound to this configuration. No LLM is created here."""
-    etl = ETLTools(data_dir=settings.data_dir)
+    etl = ETLTools(data_dir=settings.data_dir, preview_rows=settings.privacy.etl_preview_rows,
+                   excluded_columns=settings.privacy.excluded_columns)
 
     @tool
     def extract_load_tool(url: str, output_folder: str, format: str) -> str:
@@ -39,7 +40,7 @@ def make_tools(settings: Settings) -> list:
     @tool
     def transform_load_tool(input_file_path: str, output_folder: str, output_format: str, user_question: str) -> str:
         """
-        This tool transforms a data file (CSV or JSON) inside the project's data/ directory using predefined,
+        This tool transforms a data file (CSV, JSON or JSON Lines) inside the project's data/ directory using predefined,
         validated operations (select, drop or rename columns, filter, sort, limit, de-duplicate, dropna) and
         saves the result to output_folder. No arbitrary code is executed.
 
@@ -111,16 +112,40 @@ def tool_rounds(messages) -> int:
     return sum(1 for message in messages if isinstance(message, AIMessage) and message.tool_calls)
 
 
+def tool_call_count(messages) -> int:
+    """Individual tool calls requested in this run, across all rounds."""
+    return sum(len(message.tool_calls) for message in messages if isinstance(message, AIMessage))
+
+
+def limit_reason(messages, max_rounds: int, max_per_round: int, max_total: int) -> str | None:
+    """
+    Why the run must stop before running the tools requested by the last message, or None.
+    Checked before any tool runs, so a refused round executes nothing.
+    """
+    calls = len(messages[-1].tool_calls)
+    if tool_rounds(messages) > max_rounds:
+        return f"The ETL limit of {max_rounds} tool-call round(s) was reached"
+    if calls > max_per_round:
+        return (f"The model requested {calls} tool calls in one round; "
+                f"the limit is {max_per_round} per round")
+    if tool_call_count(messages) > max_total:
+        return f"The ETL limit of {max_total} tool calls in total was reached"
+    return None
+
+
 def build_etl_analyst(settings: Settings):
     """
     Compile the ETL graph. Building it does not call the LLM or touch the network.
 
-    A run may use at most settings.etl.max_tool_calls tool-call rounds. If the model
-    asks for another round, the run stops in the 'limit' node: no further tool runs
-    and the state records tool_call_limit_reached.
+    Three limits apply to one request: tool-call rounds (settings.etl.max_tool_calls),
+    tool calls per round (max_tool_calls_per_round) and tool calls in total
+    (max_total_tool_calls). When the model exceeds one, the run stops in the 'limit' node
+    before any tool of that round runs. The state records tool_call_limit_reached and why.
     """
     tools = make_tools(settings)
     max_rounds = settings.etl.max_tool_calls
+    max_per_round = settings.etl.max_tool_calls_per_round
+    max_total = settings.etl.max_total_tool_calls
 
     def llm_node(state: ETLAgentSchema):
         llm_bind = pick_llm("high", settings.llm).bind_tools(tools)
@@ -138,14 +163,17 @@ def build_etl_analyst(settings: Settings):
         return {"messages": run_tool_calls(state, tools)}
 
     def limit_node(state: ETLAgentSchema):
-        message = (f"The ETL tool-call limit of {max_rounds} was reached, so the request was stopped "
-                   "before completing. No further tool calls were made.")
-        return {"messages": [AIMessage(content=message)], "tool_call_limit_reached": True}
+        reason = limit_reason(state.messages, max_rounds, max_per_round, max_total) or \
+            "The ETL tool-call limit was reached"
+        message = (f"{reason}, so the request was stopped before completing. "
+                   "The tools requested in that step were not run.")
+        return {"messages": [AIMessage(content=message)], "tool_call_limit_reached": True,
+                "tool_limit_reason": reason}
 
     def is_tool_call(state: ETLAgentSchema):
         if not state.messages[-1].tool_calls:
             return "end"
-        if tool_rounds(state.messages) > max_rounds:
+        if limit_reason(state.messages, max_rounds, max_per_round, max_total):
             return "limit"
         return "tool_node"
 

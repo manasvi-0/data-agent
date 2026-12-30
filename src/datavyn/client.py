@@ -1,7 +1,7 @@
 """
 Public Python interface.
 
-    from data_agent import DataAgent
+    from datavyn import DataAgent
 
     agent = DataAgent(provider="openai", model="your-model")
     agent.run("How many users are there?")          # routed to SQL or ETL automatically
@@ -21,11 +21,11 @@ from typing import Any, Callable, Optional
 
 from langchain_core.messages import HumanMessage
 
-from data_agent.agents.data_agent import build_data_agent
-from data_agent.agents.etl_analyst import build_etl_analyst, etl_input
-from data_agent.agents.sql_analyst import build_sql_analyst, sql_input
-from data_agent.config import DatabaseSettings, Settings, settings_from_env
-from data_agent.models.results import RunResult, build_run_result
+from datavyn.agents.orchestrator import build_datavyn
+from datavyn.agents.etl_analyst import build_etl_analyst, etl_input
+from datavyn.agents.sql_analyst import build_sql_analyst, sql_input
+from datavyn.config import DatabaseSettings, PrivacySettings, Settings, settings_from_env
+from datavyn.models.results import RunResult, build_run_result, normalise_expected_operations
 
 
 def _question(text: Any) -> str:
@@ -68,11 +68,19 @@ class ETLAgent(_Facade):
     carried out. Inspect RunResult.operations to see what actually ran.
     """
 
-    def run(self, request: str) -> RunResult:
+    def run(self, request: str, *, expected_operations=None) -> RunResult:
+        """
+        expected_operations: optional list of "extract" and/or "transform". When given,
+        success also requires each named operation to have completed. Otherwise the
+        run returns status "etl_incomplete". Checked deterministically: no extra LLM call.
+        """
         text = _question(request)
+        expected = normalise_expected_operations(expected_operations)
         output = self._compiled().invoke(etl_input(text))
         return build_run_result(output["messages"], "etl",
-                                tool_call_limit_reached=output.get("tool_call_limit_reached", False))
+                                tool_call_limit_reached=output.get("tool_call_limit_reached", False),
+                                tool_limit_reason=output.get("tool_limit_reason") or None,
+                                expected_operations=expected)
 
 
 class DataAgent:
@@ -81,7 +89,7 @@ class DataAgent:
 
     Settings come from `settings` if given, otherwise from environment variables
     (see .env.example). Keyword arguments override the corresponding settings.
-    Nothing is read from a .env file here: call data_agent.load_env_file() first
+    Nothing is read from a .env file here: call datavyn.load_env_file() first
     if you want one, or let the CLI do it.
 
     Args:
@@ -95,6 +103,10 @@ class DataAgent:
         database: DatabaseSettings for SQL. Not needed for ETL.
         data_dir: Folder inside which ETL reads and writes files (default ./data).
         max_tool_calls: Tool-call rounds allowed per ETL request (default 10).
+        max_tool_calls_per_round: Individual tool calls allowed in one round (default 5).
+        max_total_tool_calls: Individual tool calls allowed per ETL request (default 10).
+        privacy: PrivacySettings. Sample rows are off by default; excluded columns are
+            never shown to the LLM. See README "Privacy controls".
     """
 
     def __init__(
@@ -114,6 +126,9 @@ class DataAgent:
         database: Optional[DatabaseSettings] = None,
         data_dir: Optional[Path] = None,
         max_tool_calls: Optional[int] = None,
+        max_tool_calls_per_round: Optional[int] = None,
+        max_total_tool_calls: Optional[int] = None,
+        privacy: Optional[PrivacySettings] = None,
     ):
         resolved = settings if settings is not None else settings_from_env()
         llm_overrides = {
@@ -128,9 +143,14 @@ class DataAgent:
             resolved = dataclasses.replace(resolved, database=database)
         if data_dir is not None:
             resolved = dataclasses.replace(resolved, data_dir=Path(data_dir).expanduser().resolve())
-        if max_tool_calls is not None:
-            resolved = dataclasses.replace(resolved, etl=dataclasses.replace(resolved.etl,
-                                                                             max_tool_calls=max_tool_calls))
+        etl_overrides = {"max_tool_calls": max_tool_calls,
+                         "max_tool_calls_per_round": max_tool_calls_per_round,
+                         "max_total_tool_calls": max_total_tool_calls}
+        etl_overrides = {name: value for name, value in etl_overrides.items() if value is not None}
+        if etl_overrides:
+            resolved = dataclasses.replace(resolved, etl=dataclasses.replace(resolved.etl, **etl_overrides))
+        if privacy is not None:
+            resolved = dataclasses.replace(resolved, privacy=privacy)
         self._settings = resolved
         self._router_graph = None
         self._lock = threading.Lock()
@@ -146,7 +166,7 @@ class DataAgent:
         text = _question(question)
         with self._lock:
             if self._router_graph is None:
-                self._router_graph = build_data_agent(self._settings)
+                self._router_graph = build_datavyn(self._settings)
             graph = self._router_graph
         output = graph.invoke({"messages": [HumanMessage(content=text)], "route_response": ""})
         return output["result"]

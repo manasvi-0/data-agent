@@ -22,14 +22,14 @@ os.environ["APP_API_KEY"] = "test-api-key"
 import psycopg2  # noqa: E402
 from langchain_core.messages import AIMessage  # noqa: E402
 
-import data_agent  # noqa: E402
-from data_agent import (  # noqa: E402
+import datavyn  # noqa: E402
+from datavyn import (  # noqa: E402
     DatabaseSettings, DataAgent, ETLAgent, LLMConfigurationError, LLMSettings, RunResult,
     SQLAgent, Settings, settings_from_env,
 )
-from data_agent.agents import etl_analyst  # noqa: E402
-from data_agent.config import ETLSettings  # noqa: E402
-from data_agent.utils.database import SchemaUnavailableError  # noqa: E402
+from datavyn.agents import etl_analyst  # noqa: E402
+from datavyn.config import ETLSettings  # noqa: E402
+from datavyn.utils.database import SchemaUnavailableError  # noqa: E402
 from fakes import FakeConnection, ScriptedModel  # noqa: E402
 
 SECRET_KEY = "sk-test-SECRET-KEY-98765"
@@ -42,6 +42,25 @@ class FakeResponse:
     def __init__(self, payload):
         self.status_code = 200
         self._body = json.dumps(payload).encode()
+
+    # Raw-response interface used by utils/safe_http.py
+    headers = {}
+
+    @property
+    def status(self):
+        return self.status_code
+
+    def stream(self, chunk_size=65536, decode_content=True):
+        return self.iter_content(chunk_size)
+
+    def drain_conn(self):
+        pass
+
+    def release_conn(self):
+        pass
+
+    def close(self):
+        pass
 
     def iter_content(self, chunk_size):
         yield self._body
@@ -71,7 +90,7 @@ class PublicTestCase(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
-        self.connect = mock.patch("data_agent.utils.database.psycopg2.connect")
+        self.connect = mock.patch("datavyn.utils.database.psycopg2.connect")
         self.mock_connect = self.connect.start()
         self.addCleanup(self.connect.stop)
         self.conn = FakeConnection(rows=[(2,)], columns=["count"])
@@ -94,8 +113,8 @@ class PublicTestCase(unittest.TestCase):
 class LazyInitialisationTests(PublicTestCase):
 
     def test_import_and_construction_open_no_connection_and_build_no_graph(self):
-        with mock.patch("data_agent.utils.database.psycopg2.connect") as connect, \
-                mock.patch("data_agent.client.build_data_agent") as build_router:
+        with mock.patch("datavyn.utils.database.psycopg2.connect") as connect, \
+                mock.patch("datavyn.client.build_datavyn") as build_router:
             agent = self.agent(ScriptedModel(), database=database())
             self.assertIsNone(agent._router_graph)
             self.assertIsNone(agent.sql._graph)
@@ -125,7 +144,7 @@ class LazyInitialisationTests(PublicTestCase):
         self.assertEqual(result.status, "connection_error")
 
     def test_graph_is_built_once_and_reused(self):
-        with mock.patch("data_agent.client.build_etl_analyst", wraps=etl_analyst.build_etl_analyst) as build:
+        with mock.patch("datavyn.client.build_etl_analyst", wraps=etl_analyst.build_etl_analyst) as build:
             agent = self.agent(ScriptedModel(route="etl", final_etl_text="a"))  # the builder is captured here
             agent.etl.run("one")
             agent.etl.run("two")
@@ -251,7 +270,7 @@ class ConfigurationTests(PublicTestCase):
         self.assertTrue(model.prompts)
 
     def test_package_import_does_not_load_provider_packages(self):
-        code = ("import sys, data_agent; "
+        code = ("import sys, datavyn; "
                 "bad=[m for m in sys.modules if m.split('.')[0] in "
                 "('langchain_openai','langchain_anthropic','langchain_google_genai','fastapi','uvicorn')]; "
                 "print(bad)")
@@ -273,7 +292,7 @@ class ToolCallLimitTests(PublicTestCase):
         out = str(self.tmp / "e")
         model = ScriptedModel(route="etl", tool_turns=[extract_call(PRIVATE_URL, f"c{i}", out) for i in range(10)],
                               final_etl_text="all done")
-        with mock.patch("data_agent.utils.etl_tools.requests.get") as get:
+        with mock.patch("datavyn.utils.safe_http._send_request") as get:
             result = self.agent(model, max_tool_calls=2).etl.run("extract users")
         self.assertFalse(result.success)
         self.assertEqual(result.status, "tool_limit_exceeded")
@@ -307,7 +326,7 @@ class ToolCallLimitTests(PublicTestCase):
     def test_successful_extraction_within_limit(self):
         out = str(self.tmp / "e")
         model = ScriptedModel(route="etl", tool_turns=[extract_call(PUBLIC_URL, "c1", out)], final_etl_text="saved")
-        with mock.patch("data_agent.utils.etl_tools.requests.get",
+        with mock.patch("datavyn.utils.safe_http._send_request",
                         return_value=FakeResponse([{"id": 1}, {"id": 2}])):
             result = self.agent(model, max_tool_calls=2).etl.run("extract users")
         self.assertTrue(result.success)
@@ -339,7 +358,7 @@ class SchemaFailureTests(PublicTestCase):
 
     def test_schema_failure_logs_the_class_only(self):
         self.conn.schema_error = psycopg2.OperationalError(f"secret detail {DB_PASSWORD}")
-        with self.assertLogs("data_agent.utils.database", level="ERROR") as logs:
+        with self.assertLogs("datavyn.utils.database", level="ERROR") as logs:
             self.agent(ScriptedModel(route="sql", text_replies=["q", "SELECT 1"]),
                        database=database()).sql.run("how many users")
         joined = "\n".join(logs.output)
@@ -386,7 +405,7 @@ class ApiErrorRedactionTests(unittest.TestCase):
 
     def test_chat_500_logs_type_only_and_hides_the_message(self):
         from fastapi.testclient import TestClient
-        import data_agent.api.main_api as main_api
+        import datavyn.api.main_api as main_api
         agent = mock.MagicMock()
         agent.invoke.side_effect = RuntimeError(f"Incorrect API key provided: {SECRET_KEY}")
         env = mock.patch.dict(os.environ, {"APP_API_KEY": "test-api-key"})
@@ -394,7 +413,7 @@ class ApiErrorRedactionTests(unittest.TestCase):
         self.addCleanup(env.stop)
         with mock.patch.object(main_api, "get_agent", return_value=agent), \
                 mock.patch.object(main_api, "_limiter", main_api._SlidingWindowLimiter(1000)), \
-                self.assertLogs("data_agent.api", level="ERROR") as logs:
+                self.assertLogs("datavyn.api", level="ERROR") as logs:
             response = TestClient(main_api.app).post("/chat", json={"message": "q"},
                                                      headers={"X-API-Key": "test-api-key"})
         self.assertEqual(response.status_code, 500)
@@ -409,8 +428,8 @@ class ExportTests(unittest.TestCase):
     def test_public_names_are_exported(self):
         for name in ("DataAgent", "Settings", "LLMSettings", "DatabaseSettings", "RunResult", "SQLResult",
                      "ToolResult", "ETLSettings", "LLMConfigurationError", "settings_from_env", "load_env_file"):
-            self.assertTrue(hasattr(data_agent, name), name)
-            self.assertIn(name, data_agent.__all__)
+            self.assertTrue(hasattr(datavyn, name), name)
+            self.assertIn(name, datavyn.__all__)
 
 
 class OfflineExampleTests(unittest.TestCase):

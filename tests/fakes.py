@@ -7,7 +7,7 @@ connection (patched at psycopg2.connect). No test using these makes a network ca
 """
 from langchain_core.messages import AIMessage
 
-from data_agent.models.schema import RouterSchema, TransformSpec
+from datavyn.models.schema import RouterSchema, TransformSpec
 
 
 class ScriptedModel:

@@ -12,8 +12,8 @@ import json
 
 from langchain_core.messages import AIMessage
 
-from data_agent import DataAgent
-from data_agent.models.schema import RouterSchema
+from datavyn import DataAgent
+from datavyn.models.schema import RouterSchema
 
 
 class ScriptedModel:

@@ -15,10 +15,10 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
 
-from data_agent.config import LLMConfigurationError, LLMSettings, Settings  # noqa: E402
-from data_agent.models.schema import RouterSchema  # noqa: E402
-from data_agent.utils import llm_pick  # noqa: E402
-from data_agent.utils.llm_pick import clear_model_cache, pick_llm  # noqa: E402
+from datavyn.config import LLMConfigurationError, LLMSettings, Settings  # noqa: E402
+from datavyn.models.schema import RouterSchema  # noqa: E402
+from datavyn.utils import llm_pick  # noqa: E402
+from datavyn.utils.llm_pick import clear_model_cache, pick_llm  # noqa: E402
 
 SECRET = "sk-test-SECRET-VALUE-12345"
 
@@ -259,13 +259,13 @@ class MissingDependencyTests(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"langchain_anthropic": None}):
             with self.assertRaises(LLMConfigurationError) as ctx:
                 pick_llm("high", LLMSettings(provider="anthropic", model="c", api_key=SECRET))
-        self.assertIn("pip install 'data-agent[anthropic]'", str(ctx.exception))
+        self.assertIn("pip install 'datavyn[anthropic]'", str(ctx.exception))
 
     def test_missing_openai_package_names_the_extra(self):
         with mock.patch.dict(sys.modules, {"langchain_openai": None}):
             with self.assertRaises(LLMConfigurationError) as ctx:
                 pick_llm("high", LLMSettings(provider="openai", model="m", api_key=SECRET))
-        self.assertIn("data-agent[openai]", str(ctx.exception))
+        self.assertIn("datavyn[openai]", str(ctx.exception))
 
 
 class AgentGraphWithInjectedModelTests(unittest.TestCase):
@@ -276,12 +276,12 @@ class AgentGraphWithInjectedModelTests(unittest.TestCase):
         self.addCleanup(clear_model_cache)
 
     def test_etl_route_runs_through_injected_model(self):
-        from data_agent.agents.data_agent import build_data_agent
+        from datavyn.agents.orchestrator import build_datavyn
 
         model = _ScriptedModel(route="etl")
         settings = Settings(llm=LLMSettings(custom_model=model), database=None,
                             data_dir=PROJECT_ROOT / "tests")
-        graph = build_data_agent(settings)
+        graph = build_datavyn(settings)
         result = graph.invoke({"messages": [HumanMessage(content="load nothing")], "route_response": ""})
         kinds = [kind for kind, _ in model.invocations]
         self.assertIn("structured", kinds)   # router used with_structured_output

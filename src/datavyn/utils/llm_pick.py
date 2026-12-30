@@ -14,7 +14,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from data_agent.config import LLMConfigurationError, LLMSettings
+from datavyn.config import LLMConfigurationError, LLMSettings
 
 
 @dataclass(frozen=True)
@@ -111,7 +111,7 @@ def _import_chat_class(spec: _ProviderSpec):
     except ImportError:
         raise LLMConfigurationError(
             f"Provider '{spec.name}' requires the optional package '{spec.package}'. "
-            f"Install it with: pip install 'data-agent[{spec.extra}]'"
+            f"Install it with: pip install 'datavyn[{spec.extra}]'"
         ) from None
     return getattr(module, spec.class_name)
 

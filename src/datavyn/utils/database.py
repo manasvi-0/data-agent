@@ -3,8 +3,8 @@ import logging
 import psycopg2
 from psycopg2 import sql
 
-from data_agent.models.results import SQLResult
-from data_agent.utils.sql_guard import UnsafeSQLError, validate_readonly_select
+from datavyn.models.results import SQLResult
+from datavyn.utils.sql_guard import UnsafeSQLError, validate_readonly_select
 
 logger = logging.getLogger(__name__)
 
@@ -37,14 +37,16 @@ class DatabaseUtil:
     utils/sql_guard.py.
     """
 
-    def __init__(self, db_config):
+    def __init__(self, db_config, *, sample_rows: int = 0, excluded_columns=()):
         self.db_config = db_config
+        self.sample_rows = sample_rows          # rows per table in the schema prompt; 0 sends none
+        self.excluded = {str(name).lower() for name in excluded_columns}
         self.connection = None
         try:
             self.connection = psycopg2.connect(
                 **db_config,
                 connect_timeout=5,
-                application_name="data_agent",
+                application_name="datavyn",
                 options=_SESSION_OPTIONS,
             )
             self.connection.set_session(readonly=True)
@@ -59,7 +61,10 @@ class DatabaseUtil:
         return self.connection
 
     def schema_details(self, schema_name):
-        """Describe the tables in `schema_name`, including a few sample rows."""
+        """
+        Describe the tables in `schema_name` for the LLM. Excluded columns are left out.
+        Sample rows are included only when sample_rows > 0, and then only for allowed columns.
+        """
         connection = self._require_connection()
         cursor = connection.cursor()
         schema_info_context = f"Database Schema: {schema_name}\n"
@@ -76,21 +81,28 @@ class DatabaseUtil:
 
                 cursor.execute(
                     "SELECT column_name, data_type FROM information_schema.columns "
-                    "WHERE table_schema = %s AND table_name = %s;",
+                    "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position;",
                     (schema_name, table_name),
                 )
+                allowed = []
                 for column_name, data_type in cursor.fetchall():
+                    if column_name.lower() in self.excluded:
+                        continue
+                    allowed.append(column_name)
                     schema_info_context += f"  Column: {column_name}, Data Type: {data_type}\n"
 
-                # Identifiers are composed safely rather than f-string interpolated.
-                cursor.execute(
-                    sql.SQL("SELECT * FROM {}.{} LIMIT 5;").format(
-                        sql.Identifier(schema_name), sql.Identifier(table_name)
+                if self.sample_rows > 0 and allowed:
+                    # Identifiers are composed safely rather than f-string interpolated.
+                    cursor.execute(
+                        sql.SQL("SELECT {} FROM {}.{} LIMIT %s;").format(
+                            sql.SQL(", ").join(sql.Identifier(name) for name in allowed),
+                            sql.Identifier(schema_name), sql.Identifier(table_name),
+                        ),
+                        (self.sample_rows,),
                     )
-                )
-                schema_info_context += "  Sample Data:\n"
-                for row in cursor.fetchall():
-                    schema_info_context += f"    {row}\n"
+                    schema_info_context += "  Sample Data (allowed columns only):\n"
+                    for row in cursor.fetchall():
+                        schema_info_context += f"    {row}\n"
 
         except Exception as e:
             # Log the class only: driver messages can contain host, user or other sensitive detail.
@@ -102,6 +114,13 @@ class DatabaseUtil:
             connection.close()
 
         return schema_info_context
+
+    def _redact_rows(self, rows, columns):
+        """Replace the values of excluded columns with [REDACTED] before rows leave this module."""
+        hidden = [i for i, name in enumerate(columns) if name.lower() in self.excluded]
+        if not hidden:
+            return rows
+        return [tuple("[REDACTED]" if i in hidden else value for i, value in enumerate(row)) for row in rows]
 
     def execute_sql(self, query) -> SQLResult:
         """
@@ -125,6 +144,7 @@ class DatabaseUtil:
             cursor.execute(safe_query)
             rows = list(cursor.fetchmany(MAX_RESULT_ROWS))
             columns = [column[0] for column in (cursor.description or [])]
+            rows = self._redact_rows(rows, columns)
         except Exception as e:
             logger.error("Query execution failed (%s).", type(e).__name__)
             connection.rollback()

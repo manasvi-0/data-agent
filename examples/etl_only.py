@@ -7,7 +7,7 @@ and the provider's API key. This example calls a paid LLM API when run.
 Run from the project root:
     PYTHONPATH=src python examples/etl_only.py
 """
-from data_agent import DataAgent, load_env_file
+from datavyn import DataAgent, load_env_file
 
 load_env_file()  # explicit: the library never reads .env by itself
 

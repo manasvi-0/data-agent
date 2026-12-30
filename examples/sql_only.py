@@ -7,7 +7,7 @@ This example calls a paid LLM API and reads your database when run.
 Run from the project root:
     PYTHONPATH=src python examples/sql_only.py
 """
-from data_agent import DataAgent, load_env_file
+from datavyn import DataAgent, load_env_file
 
 load_env_file()  # explicit: the library never reads .env by itself
 

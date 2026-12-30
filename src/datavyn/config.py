@@ -92,21 +92,64 @@ class DatabaseSettings:
 
 
 DEFAULT_MAX_TOOL_CALLS = 10
+DEFAULT_MAX_TOOL_CALLS_PER_ROUND = 5
+DEFAULT_MAX_TOTAL_TOOL_CALLS = 10
+DEFAULT_ETL_PREVIEW_ROWS = 3
+MAX_SAMPLE_ROWS = 20
+
+
+@dataclass(frozen=True)
+class PrivacySettings:
+    """
+    What may be sent to the LLM provider. Defaults are the most private option.
+
+    sample_rows:      database rows per table included in the schema prompt. 0 (default) sends none.
+    excluded_columns: column names that are never sent to the model. They are left out of the
+                      schema and samples, queries that refer to them are rejected, and their
+                      values are replaced with [REDACTED] in query results.
+    etl_preview_rows: rows of an input file sent to the model for transformation planning.
+                      0 sends column names only. Excluded columns are never previewed.
+
+    Note: SQL results (up to 1000 rows) are sent to the provider to write the answer,
+    unless their columns are excluded. ETL previews are sent as described above.
+    """
+    sample_rows: int = 0
+    excluded_columns: tuple = ()
+    etl_preview_rows: int = DEFAULT_ETL_PREVIEW_ROWS
+
+    def __post_init__(self):
+        if isinstance(self.sample_rows, bool) or not isinstance(self.sample_rows, int) \
+                or not 0 <= self.sample_rows <= MAX_SAMPLE_ROWS:
+            raise ValueError(f"sample_rows must be a whole number from 0 to {MAX_SAMPLE_ROWS}.")
+        if isinstance(self.etl_preview_rows, bool) or not isinstance(self.etl_preview_rows, int) \
+                or not 0 <= self.etl_preview_rows <= 100:
+            raise ValueError("etl_preview_rows must be a whole number from 0 to 100.")
+        names = self.excluded_columns
+        if isinstance(names, str):
+            names = names.split(",")
+        cleaned = tuple(dict.fromkeys(str(name).strip().lower() for name in names if str(name).strip()))
+        object.__setattr__(self, "excluded_columns", cleaned)
 
 
 @dataclass(frozen=True)
 class ETLSettings:
     """
-    ETL behaviour. max_tool_calls is the number of tool-call rounds one ETL request
-    may use. When the model asks for more, the request stops with the
-    'tool_limit_exceeded' status and no further tool runs.
+    ETL limits, checked before any tool in the request runs. Exceeding any of them stops the
+    request with the 'tool_limit_exceeded' status, and no tool from the refused round runs.
+
+      max_tool_calls:           tool-call rounds (model turns that request tools) per request.
+      max_tool_calls_per_round: individual tool calls the model may request in one round.
+      max_total_tool_calls:     individual tool calls across the whole request.
     """
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
+    max_tool_calls_per_round: int = DEFAULT_MAX_TOOL_CALLS_PER_ROUND
+    max_total_tool_calls: int = DEFAULT_MAX_TOTAL_TOOL_CALLS
 
     def __post_init__(self):
-        if isinstance(self.max_tool_calls, bool) or not isinstance(self.max_tool_calls, int) \
-                or self.max_tool_calls < 1:
-            raise ValueError("max_tool_calls must be a whole number of at least 1.")
+        for name in ("max_tool_calls", "max_tool_calls_per_round", "max_total_tool_calls"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a whole number of at least 1.")
 
 
 @dataclass(frozen=True)
@@ -115,6 +158,7 @@ class Settings:
     database: Optional[DatabaseSettings] = None
     data_dir: Path = field(default_factory=default_data_dir)
     etl: ETLSettings = field(default_factory=ETLSettings)
+    privacy: PrivacySettings = field(default_factory=PrivacySettings)
 
 
 def database_from_env(env: Optional[Mapping[str, str]] = None) -> Optional[DatabaseSettings]:
@@ -188,10 +232,30 @@ def settings_from_env(env: Optional[Mapping[str, str]] = None) -> Settings:
         temperature=_optional_float(env, "DATA_AGENT_LLM_TEMPERATURE"),
         timeout=_optional_float(env, "DATA_AGENT_LLM_TIMEOUT"),
     )
-    raw_limit = (env.get("DATA_AGENT_ETL_MAX_TOOL_CALLS") or "").strip()
+    limits = {}
+    for name, variable, default in (
+        ("max_tool_calls", "DATA_AGENT_ETL_MAX_TOOL_CALLS", DEFAULT_MAX_TOOL_CALLS),
+        ("max_tool_calls_per_round", "DATA_AGENT_ETL_MAX_TOOL_CALLS_PER_ROUND", DEFAULT_MAX_TOOL_CALLS_PER_ROUND),
+        ("max_total_tool_calls", "DATA_AGENT_ETL_MAX_TOTAL_TOOL_CALLS", DEFAULT_MAX_TOTAL_TOOL_CALLS),
+    ):
+        raw = (env.get(variable) or "").strip()
+        try:
+            limits[name] = int(raw) if raw else default
+        except ValueError:
+            raise LLMConfigurationError(f"{variable} must be a whole number of at least 1.") from None
     try:
-        max_tool_calls = int(raw_limit) if raw_limit else DEFAULT_MAX_TOOL_CALLS
-        etl = ETLSettings(max_tool_calls=max_tool_calls)
+        etl = ETLSettings(**limits)
+    except ValueError as error:
+        raise LLMConfigurationError(f"Invalid ETL limit: {error}") from None
+    try:
+        privacy = PrivacySettings(
+            sample_rows=int((env.get("DATA_AGENT_SAMPLE_ROWS") or "0").strip() or 0),
+            excluded_columns=tuple((env.get("DATA_AGENT_EXCLUDED_COLUMNS") or "").split(",")),
+            etl_preview_rows=int((env.get("DATA_AGENT_ETL_PREVIEW_ROWS") or str(DEFAULT_ETL_PREVIEW_ROWS)).strip()),
+        )
     except ValueError:
-        raise LLMConfigurationError("DATA_AGENT_ETL_MAX_TOOL_CALLS must be a whole number of at least 1.") from None
-    return Settings(llm=llm, database=database_from_env(env), data_dir=default_data_dir(env), etl=etl)
+        raise LLMConfigurationError(
+            "DATA_AGENT_SAMPLE_ROWS, DATA_AGENT_ETL_PREVIEW_ROWS must be whole numbers in range."
+        ) from None
+    return Settings(llm=llm, database=database_from_env(env), data_dir=default_data_dir(env), etl=etl,
+                    privacy=privacy)
