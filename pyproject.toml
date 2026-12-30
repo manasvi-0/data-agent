@@ -1,0 +1,80 @@
+[project]
+name = "data-agent"
+version = "0.1.0"
+description = "Self-hosted multi-agent SQL and ETL framework built on LangGraph"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.14"
+keywords = ["langgraph", "llm", "text-to-sql", "sql", "etl", "postgresql", "agents"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Database",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+]
+dependencies = [
+    "langchain>=1.5.0",
+    "langchain-core>=1.8.1",
+    "langgraph>=1.2.22",
+    "pandas>=3.1.1",
+    "psycopg2-binary>=2.9.13",
+    "pydantic>=2.14.3",
+    "python-dotenv>=1.0.0",
+    "requests>=2.32.0",
+]
+
+[project.optional-dependencies]
+# Optional HTTP interface. The core library does not need these.
+server = [
+    "fastapi>=0.165.0",
+    "uvicorn>=0.54.0",
+]
+# Optional Parquet support for ETL extract and load.
+parquet = [
+    "pyarrow>=17.0.0",
+]
+openai = [
+    "langchain-openai>=1.8.11",
+]
+anthropic = [
+    "langchain-anthropic>=1.9.3",
+]
+google = [
+    "langchain-google-genai>=4.6.1",
+]
+# OpenAI-compatible endpoints (local servers, gateways) use the OpenAI client.
+openai-compatible = [
+    "langchain-openai>=1.8.11",
+]
+all-providers = [
+    "langchain-openai>=1.8.11",
+    "langchain-anthropic>=1.9.3",
+    "langchain-google-genai>=4.6.1",
+]
+
+[dependency-groups]
+dev = [
+    "ipython>=9.18.1",
+]
+
+[project.urls]
+Repository = "https://github.com/manasvi-0/data-agent"
+Issues = "https://github.com/manasvi-0/data-agent/issues"
+
+[project.scripts]
+data-agent = "data_agent.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.1,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+# Source distribution: include tests, examples and docs; never data files, secrets or dumps.
+source-include = ["tests/**", "examples/**", "CHANGELOG.md", "LICENSE"]
+source-exclude = ["data/**", "scratch/**", "test_schema_details.txt", "feed_db.py", ".env", ".env.*"]
+

@@ -1,0 +1,59 @@
+# Offline checks only: no LLM provider, database or network service is contacted,
+# and no secrets are used. The live database test is opt-in and is not run here.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install Python 3.14
+        run: uv python install 3.14
+      - name: Install locked dependencies with all extras
+        run: uv sync --all-extras --frozen
+      - name: Run the offline test suite
+        run: uv run --frozen python -B -m unittest discover -s tests -v
+
+  build:
+    needs: offline-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install Python 3.14
+        run: uv python install 3.14
+      - name: Build sdist and wheel
+        run: uv build --out-dir dist
+      - name: Refuse distributions that contain data, secrets or dumps
+        run: |
+          set -euo pipefail
+          if tar -tzf dist/*.tar.gz | grep -qE '/(data/|\.env$|\.env\.|test_schema_details|feed_db\.py)'; then
+            echo "Forbidden file found in the source distribution"; exit 1
+          fi
+          for wheel in dist/*.whl; do
+            if unzip -l "$wheel" | awk '{print $4}' | grep -qE '(^|/)(data/|\.env$|test_schema_details|feed_db\.py)'; then
+              echo "Forbidden file found in the wheel"; exit 1
+            fi
+          done
+      - name: Smoke-test the wheel in a clean environment
+        run: |
+          set -euo pipefail
+          uv venv "$RUNNER_TEMP/wheel-venv" --python 3.14
+          uv pip install --python "$RUNNER_TEMP/wheel-venv/bin/python" dist/*.whl
+          cd "$RUNNER_TEMP"
+          env -i PATH="$RUNNER_TEMP/wheel-venv/bin:/usr/bin:/bin" HOME="$RUNNER_TEMP" data-agent --help
+          env -i PATH="$RUNNER_TEMP/wheel-venv/bin:/usr/bin:/bin" HOME="$RUNNER_TEMP" \
+            "$RUNNER_TEMP/wheel-venv/bin/python" -c "from data_agent import DataAgent, RunResult; print('import ok')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distributions
+          path: dist/

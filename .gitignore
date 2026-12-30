@@ -1,0 +1,42 @@
+# Secrets: never commit real configuration.
+# .env.example is intentionally NOT ignored (it contains placeholders only).
+.env
+.env.*
+!.env.example
+
+# Python / tooling
+.venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# macOS
+.DS_Store
+
+# Generated artifacts
+test_schema_details.txt
+
+# Generated data: ETL outputs, exports and local samples can contain personal data.
+data/
+*.csv.gz
+*.parquet
+*.dump
+*.sql.gz
+
+# Build and tool output
+dist/
+build/
+*.egg-info/
+*.whl
+*.tar.gz
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.log
+
+# Local environment and editor files
+.idea/
+.vscode/
+*.swp
